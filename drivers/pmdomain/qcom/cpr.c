@@ -1005,14 +1005,14 @@ static int cpr_interpolate(const struct corner *corner, int step_volt,
 	if (f_high <= f_low || uV_high <= uV_low || f_high <= corner->freq)
 		return corner->uV;
 
-	temp = f_diff * (uV_high - uV_low);
+	temp = (u64)f_diff * (uV_high - uV_low);
 	temp = div64_ul(temp, f_high - f_low);
 
 	/*
 	 * max_volt_scale has units of uV/MHz while freq values
 	 * have units of Hz.  Divide by 1000000 to convert to.
 	 */
-	temp_limit = f_diff * fdata->max_volt_scale;
+	temp_limit = (u64)f_diff * fdata->max_volt_scale;
 	do_div(temp_limit, 1000000);
 
 	uV = uV_high - min(temp, temp_limit);
@@ -1220,9 +1220,8 @@ static const struct cpr_fuse *cpr_get_fuses(struct cpr_drv *drv)
 	struct cpr_fuse *fuses;
 	int i;
 
-	fuses = devm_kcalloc(drv->dev, desc->num_fuse_corners,
-			     sizeof(struct cpr_fuse),
-			     GFP_KERNEL);
+	fuses = devm_kzalloc_objs(drv->dev, struct cpr_fuse,
+				  desc->num_fuse_corners);
 	if (!fuses)
 		return ERR_PTR(-ENOMEM);
 
