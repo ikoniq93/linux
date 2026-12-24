@@ -1,9 +1,4 @@
-/
-#ifndef devm_kzalloc_objs
-#define devm_kzalloc_objs(dev, P, count) \
-	((typeof(&(P)))devm_kcalloc((dev), (count), sizeof(P), GFP_KERNEL))
-#endif
-/ SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0
 /*
  * device.h - generic, centralized driver model
  *
