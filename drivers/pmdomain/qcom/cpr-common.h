@@ -5,6 +5,11 @@
 #include <linux/math64.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
+
+#ifndef devm_kzalloc_objs
+#define devm_kzalloc_objs(dev, P, count) \
+	((typeof(&(P)))devm_kcalloc((dev), (count), sizeof(P), GFP_KERNEL))
+#endif
 #include <linux/regulator/consumer.h>
 
 #include "cpr3-regs.h"
