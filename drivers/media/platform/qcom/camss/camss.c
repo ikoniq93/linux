@@ -830,6 +830,8 @@ static const struct camss_subdev_resources csiphy_res_660[] = {
 				{ 0 },
 				{ 0 },
 				{ 100000000, 200000000, 269333333 },
+				{ 164571429, 256000000, 274290000,
+				  300000000, 384000000 },
 				{ 0 } },
 		.reg = { "csiphy0", "csiphy0_clk_mux" },
 		.interrupt = { "csiphy0" },
@@ -849,6 +851,8 @@ static const struct camss_subdev_resources csiphy_res_660[] = {
 				{ 0 },
 				{ 0 },
 				{ 100000000, 200000000, 269333333 },
+				{ 164571429, 256000000, 274290000,
+				  300000000, 384000000 },
 				{ 0 } },
 		.reg = { "csiphy1", "csiphy1_clk_mux" },
 		.interrupt = { "csiphy1" },
@@ -868,6 +872,8 @@ static const struct camss_subdev_resources csiphy_res_660[] = {
 				{ 0 },
 				{ 0 },
 				{ 100000000, 200000000, 269333333 },
+				{ 164571429, 256000000, 274290000,
+				  300000000, 384000000 },
 				{ 0 } },
 		.reg = { "csiphy2", "csiphy2_clk_mux" },
 		.interrupt = { "csiphy2" },
@@ -4699,6 +4705,10 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 {
 	int ret = -EINVAL;
 
+	/* On pre-Titan SoCs with ISPIF (4 CSIDs, 2 VFEs), CSID is decoupled from VFE */
+	if (camss->ispif)
+		return 0;
+
 	if (id < camss->res->vfe_num) {
 		struct vfe_device *vfe = &camss->vfe[id];
 
@@ -4710,6 +4720,9 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 
 static int vfe_parent_dev_ops_put(struct camss *camss, int id)
 {
+	if (camss->ispif)
+		return 0;
+
 	if (id < camss->res->vfe_num) {
 		struct vfe_device *vfe = &camss->vfe[id];
 
@@ -4782,7 +4795,14 @@ static int camss_parse_endpoint_node(struct device *dev,
 		return -ENOMEM;
 
 	for (i = 0; i < lncfg->num_data; i++) {
-		lncfg->data[i].pos = mipi_csi2->data_lanes[i];
+		u32 pos = mipi_csi2->data_lanes[i];
+
+		/* Gen1 3PH CSIPHY uses 0-based data lanes 0..3 (l = pos * 2, clk = 7) */
+		if (of_device_is_compatible(dev->of_node, "qcom,sdm660-camss") &&
+		    mipi_csi2->clock_lane == 0 && pos >= 1)
+			pos -= 1;
+
+		lncfg->data[i].pos = pos;
 		lncfg->data[i].pol = mipi_csi2->lane_polarities[i + 1];
 	}
 
@@ -5348,7 +5368,8 @@ static void camss_genpd_cleanup(struct camss *camss)
 	if (camss->genpd_link)
 		device_link_del(camss->genpd_link);
 
-	dev_pm_domain_detach(camss->genpd, true);
+	if (camss->genpd)
+		dev_pm_domain_detach(camss->genpd, true);
 }
 
 /*
@@ -5393,7 +5414,8 @@ static int camss_probe(struct platform_device *pdev)
 	if (camss->res->version == CAMSS_8x16 ||
 	    camss->res->version == CAMSS_8x39 ||
 	    camss->res->version == CAMSS_8x53 ||
-	    camss->res->version == CAMSS_8x96) {
+	    camss->res->version == CAMSS_8x96 ||
+	    camss->res->version == CAMSS_660) {
 		camss->ispif = devm_kcalloc(dev, 1, sizeof(*camss->ispif), GFP_KERNEL);
 		if (!camss->ispif)
 			return -ENOMEM;
