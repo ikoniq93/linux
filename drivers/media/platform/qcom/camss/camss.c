@@ -4705,8 +4705,8 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 {
 	int ret = -EINVAL;
 
-	/* On pre-Titan SoCs with ISPIF (4 CSIDs, 2 VFEs), CSID is decoupled from VFE */
-	if (camss->ispif)
+	/* ISPIF SoCs with more CSIDs than VFEs (e.g. SDM630/660 CSID2..3) */
+	if (camss->ispif && id >= camss->res->vfe_num)
 		return 0;
 
 	if (id < camss->res->vfe_num) {
@@ -4720,7 +4720,7 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 
 static int vfe_parent_dev_ops_put(struct camss *camss, int id)
 {
-	if (camss->ispif)
+	if (camss->ispif && id >= camss->res->vfe_num)
 		return 0;
 
 	if (id < camss->res->vfe_num) {
@@ -4795,14 +4795,7 @@ static int camss_parse_endpoint_node(struct device *dev,
 		return -ENOMEM;
 
 	for (i = 0; i < lncfg->num_data; i++) {
-		u32 pos = mipi_csi2->data_lanes[i];
-
-		/* Gen1 3PH CSIPHY uses 0-based data lanes 0..3 (l = pos * 2, clk = 7) */
-		if (of_device_is_compatible(dev->of_node, "qcom,sdm660-camss") &&
-		    mipi_csi2->clock_lane == 0 && pos >= 1)
-			pos -= 1;
-
-		lncfg->data[i].pos = pos;
+		lncfg->data[i].pos = mipi_csi2->data_lanes[i];
 		lncfg->data[i].pol = mipi_csi2->lane_polarities[i + 1];
 	}
 

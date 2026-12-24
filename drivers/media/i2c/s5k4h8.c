@@ -79,10 +79,6 @@ struct s5k4h8 {
 	struct v4l2_ctrl *hblank;
 	struct v4l2_ctrl *vblank;
 	struct v4l2_ctrl *exposure;
-	struct i2c_client *vcm_client;
-	struct v4l2_ctrl *focus;
-	u16 vcm_pos;
-	bool vcm_active;
 	const struct s5k4h8_mode *mode;
 };
 
@@ -434,48 +430,6 @@ static const struct s5k4h8_mode s5k4h8_supported_modes[] = {
 	},
 };
 
-static int s5k4h8_vcm_write(struct s5k4h8 *sensor, u8 addr, u16 data, u8 size)
-{
-	u8 buf[3];
-	int ret;
-
-	if (!sensor->vcm_client)
-		return 0;
-	buf[0] = addr;
-	if (size == 1) {
-		buf[1] = data & 0xff;
-	} else {
-		buf[1] = (data >> 8) & 0xff;
-		buf[2] = data & 0xff;
-	}
-	ret = i2c_master_send(sensor->vcm_client, (const char *)buf, size + 1);
-	return (ret == size + 1) ? 0 : (ret < 0 ? ret : -EIO);
-}
-
-static int s5k4h8_vcm_set_pos(struct s5k4h8 *sensor, u16 target)
-{
-	int cur = sensor->vcm_pos;
-	int tgt = min_t(int, target, 1023);
-	int ret = 0;
-
-	if (!sensor->vcm_client || !sensor->vcm_active)
-		return 0;
-
-	while (cur != tgt) {
-		if (abs(tgt - cur) > 32)
-			cur += (tgt > cur) ? 32 : -32;
-		else
-			cur = tgt;
-		ret = s5k4h8_vcm_write(sensor, 0x00, (u16)(cur << 6), 2);
-		if (ret)
-			return ret;
-		if (cur != tgt)
-			usleep_range(1000, 1500);
-	}
-	sensor->vcm_pos = (u16)tgt;
-	return 0;
-}
-
 static int s5k4h8_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct s5k4h8 *sensor = container_of(ctrl->handler, struct s5k4h8, ctrl_handler);
@@ -495,7 +449,7 @@ static int s5k4h8_set_ctrl(struct v4l2_ctrl *ctrl)
 	    ctrl->id == V4L2_CID_HBLANK)
 		return 0;
 
-	if (!pm_runtime_get_if_active(sensor->dev))
+	if (pm_runtime_get_if_active(sensor->dev) <= 0)
 		return 0;
 
 	switch (ctrl->id) {
@@ -511,15 +465,12 @@ static int s5k4h8_set_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_TEST_PATTERN:
 		ret = cci_write(sensor->regmap, S5K4H8_REG_TEST_PATTERN, ctrl->val, NULL);
 		break;
-	case V4L2_CID_FOCUS_ABSOLUTE:
-		ret = s5k4h8_vcm_set_pos(sensor, (u16)ctrl->val);
-		break;
 	default:
 		ret = -EINVAL;
 		break;
 	}
 
-	pm_runtime_put(sensor->dev);
+	pm_runtime_put_autosuspend(sensor->dev);
 	return ret;
 }
 
@@ -574,19 +525,14 @@ static int s5k4h8_init_controls(struct s5k4h8 *sensor)
 				     ARRAY_SIZE(s5k4h8_test_pattern_menu) - 1, 0, 0,
 				     s5k4h8_test_pattern_menu);
 
-	if (sensor->vcm_client)
-		sensor->focus = v4l2_ctrl_new_std(hdlr, &s5k4h8_ctrl_ops,
-						  V4L2_CID_FOCUS_ABSOLUTE,
-						  0, 1023, 1, 280);
+	ret = v4l2_fwnode_device_parse(sensor->dev, &props);
+	if (!ret)
+		v4l2_ctrl_new_fwnode_properties(hdlr, &s5k4h8_ctrl_ops, &props);
 
 	if (hdlr->error) {
 		ret = hdlr->error;
 		goto err_free;
 	}
-
-	ret = v4l2_fwnode_device_parse(sensor->dev, &props);
-	if (!ret)
-		v4l2_ctrl_new_fwnode_properties(hdlr, &s5k4h8_ctrl_ops, &props);
 
 	sensor->sd.ctrl_handler = hdlr;
 	return 0;
@@ -601,9 +547,6 @@ static int s5k4h8_power_on(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k4h8 *sensor = to_s5k4h8(sd);
 	int ret;
-
-	if (sensor->vcm_client)
-		regulator_set_load(sensor->supplies[0].consumer, 100000);
 
 	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
 	usleep_range(1000, 2000);
@@ -624,8 +567,6 @@ static int s5k4h8_power_on(struct device *dev)
 	usleep_range(1500, 2500);
 	gpiod_set_value_cansleep(sensor->reset_gpio, 0);
 	usleep_range(5000, 7000);
-	if (sensor->vcm_client)
-		regulator_set_load(sensor->supplies[0].consumer, 100000);
 	return 0;
 
 disable_regulators:
@@ -639,16 +580,9 @@ static int s5k4h8_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k4h8 *sensor = to_s5k4h8(sd);
 
-	if (sensor->vcm_client && sensor->vcm_active) {
-		s5k4h8_vcm_set_pos(sensor, 0);
-		s5k4h8_vcm_write(sensor, 0x02, 0x40, 1);
-		sensor->vcm_active = false;
-	}
 	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
 	clk_disable_unprepare(sensor->mclk);
 	regulator_bulk_disable(S5K4H8_NUM_SUPPLIES, sensor->supplies);
-	if (sensor->vcm_client)
-		regulator_set_load(sensor->supplies[0].consumer, 0);
 	return 0;
 }
 
@@ -674,13 +608,6 @@ static int s5k4h8_enable_streams(struct v4l2_subdev *sd,
 			sensor->vblank->val + mode->height, NULL);
 	if (ret)
 		goto err_put;
-
-	if (sensor->vcm_client && !sensor->vcm_active) {
-		s5k4h8_vcm_write(sensor, 0x02, 0x00, 1);
-		usleep_range(1000, 1500);
-		sensor->vcm_pos = 0;
-		sensor->vcm_active = true;
-	}
 
 	ret = __v4l2_ctrl_handler_setup(sensor->sd.ctrl_handler);
 	if (ret)
@@ -749,6 +676,10 @@ static int s5k4h8_set_pad_format(struct v4l2_subdev *sd,
 	struct s5k4h8 *sensor = to_s5k4h8(sd);
 	const struct s5k4h8_mode *mode;
 	s64 hblank, vblank, exp_max, exp_def;
+
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+	    v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
 
 	mode = v4l2_find_nearest_size(s5k4h8_supported_modes,
 				      ARRAY_SIZE(s5k4h8_supported_modes),
@@ -906,8 +837,6 @@ static int s5k4h8_probe(struct i2c_client *client)
 
 	ret = s5k4h8_power_on(sensor->dev);
 	if (ret) {
-		if (sensor->vcm_client)
-			i2c_unregister_device(sensor->vcm_client);
 		return ret;
 	}
 
@@ -957,8 +886,6 @@ err_ctrl_free:
 	v4l2_ctrl_handler_free(sensor->sd.ctrl_handler);
 err_power_off:
 	s5k4h8_power_off(sensor->dev);
-	if (sensor->vcm_client)
-		i2c_unregister_device(sensor->vcm_client);
 	return ret;
 }
 
@@ -976,8 +903,6 @@ static void s5k4h8_remove(struct i2c_client *client)
 		s5k4h8_power_off(sensor->dev);
 		pm_runtime_set_suspended(sensor->dev);
 	}
-	if (sensor->vcm_client)
-		i2c_unregister_device(sensor->vcm_client);
 }
 
 static const struct dev_pm_ops s5k4h8_pm_ops = {
