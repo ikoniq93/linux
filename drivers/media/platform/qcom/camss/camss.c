@@ -4705,8 +4705,10 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 {
 	int ret = -EINVAL;
 
-	/* ISPIF SoCs with more CSIDs than VFEs (e.g. SDM630/660 CSID2..3) */
-	if (camss->ispif && id >= camss->res->vfe_num)
+	/* On SDM630/660 (CAMSS_660), CSID0..3 sit ahead of ISPIF in CAMSS_TOP_GDSC
+	 * and route dynamically to VFE0..1 rather than 1:1 CSID[id]->VFE[id].
+	 */
+	if (camss->res->version == CAMSS_660)
 		return 0;
 
 	if (id < camss->res->vfe_num) {
@@ -4720,7 +4722,7 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 
 static int vfe_parent_dev_ops_put(struct camss *camss, int id)
 {
-	if (camss->ispif && id >= camss->res->vfe_num)
+	if (camss->res->version == CAMSS_660)
 		return 0;
 
 	if (id < camss->res->vfe_num) {

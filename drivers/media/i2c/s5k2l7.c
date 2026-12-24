@@ -1215,8 +1215,8 @@ static int s5k2l7_probe(struct i2c_client *client)
 
 	ret = s5k2l7_power_on(sensor->dev);
 	if (ret) {
-	if (sensor->vcm_client)
-		i2c_unregister_device(sensor->vcm_client);
+		if (sensor->vcm_client)
+			i2c_unregister_device(sensor->vcm_client);
 		return ret;
 	}
 
