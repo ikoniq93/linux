@@ -346,3 +346,13 @@ config QCOM_UBWC_CONFIG
 	  (UBWC) engines across various IP blocks, which need to be initialized
 	  with coherent configuration data. This module functions as a single
 	  source of truth for that information.
+
+config QCOM_MMI_UNIT_INFO
+	tristate "Motorola SMEM Unit Info provider for Hexagon MPSS"
+	depends on QCOM_SMEM && OF
+	help
+	  Populates Qualcomm SMEM item SMEM_ID_VENDOR0 (134) with Motorola's
+	  struct mmi_unit_info v3 record from /chosen Device Tree properties
+	  and bootloader androidboot.* parameters so Motorola Hexagon MPSS
+	  baseband firmware can select the device RF card and unlock factory
+	  Dynamic HOB (dhob.bin) RF calibration.
