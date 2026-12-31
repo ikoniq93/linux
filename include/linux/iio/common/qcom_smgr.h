@@ -3,7 +3,9 @@
 #ifndef __QCOM_SMGR_H__
 #define __QCOM_SMGR_H__
 
+#include <linux/completion.h>
 #include <linux/iio/iio.h>
+#include <linux/mutex.h>
 #include <linux/iio/types.h>
 #include <linux/types.h>
 
@@ -51,6 +53,12 @@ struct qcom_smgr_sensor {
 	struct qcom_smgr_data_type_item *data_types;
 
 	struct iio_dev *iio_dev;
+
+	struct mutex raw_lock;
+	struct completion raw_comp;
+	u32 last_values[3];
+	unsigned long last_sample_jiffies;
+	bool raw_pending;
 };
 
 struct qcom_smgr_iio_priv {

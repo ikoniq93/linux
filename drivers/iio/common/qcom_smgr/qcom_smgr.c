@@ -8,6 +8,7 @@
 #include <linux/iio/buffer.h>
 #include <linux/iio/common/qcom_smgr.h>
 #include <linux/iio/iio.h>
+#include <linux/jiffies.h>
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -338,9 +339,21 @@ static void qcom_smgr_buffering_report_handler(struct qmi_handle *hdl,
 		 * Since we are matching report rate with sample rate, we only
 		 * get a single sample in every report.
 		 */
-		memcpy(scan.values, ind->samples[0].values, sizeof(scan.values));
-		iio_push_to_buffers_with_ts(sensor->iio_dev, &scan, sizeof(scan),
-					    ind->metadata.timestamp);
+		memcpy(sensor->last_values, ind->samples[0].values,
+		       sizeof(sensor->last_values));
+		sensor->last_sample_jiffies = jiffies;
+		if (READ_ONCE(sensor->raw_pending)) {
+			WRITE_ONCE(sensor->raw_pending, false);
+			complete(&sensor->raw_comp);
+		}
+
+		if (iio_buffer_enabled(sensor->iio_dev)) {
+			memcpy(scan.values, ind->samples[0].values,
+			       sizeof(scan.values));
+			iio_push_to_buffers_with_ts(sensor->iio_dev, &scan,
+						    sizeof(scan),
+						    ind->metadata.timestamp);
+		}
 
 		break;
 	}
@@ -388,6 +401,50 @@ static int qcom_smgr_iio_read_raw(struct iio_dev *iio_dev,
 	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
 
 	switch (mask) {
+	case IIO_CHAN_INFO_RAW: {
+		struct qcom_smgr_sensor *sensor = priv->sensor;
+		struct qcom_smgr *smgr = dev_get_drvdata(iio_dev->dev.parent->parent);
+		bool need_start;
+		int ret = 0;
+
+		if (chan->scan_index < 0 ||
+		    chan->scan_index >= ARRAY_SIZE(sensor->last_values))
+			return -EINVAL;
+
+		mutex_lock(&sensor->raw_lock);
+		if (sensor->last_sample_jiffies &&
+		    time_before(jiffies,
+				sensor->last_sample_jiffies + msecs_to_jiffies(100))) {
+			*val = (s32)sensor->last_values[chan->scan_index];
+			mutex_unlock(&sensor->raw_lock);
+			return IIO_VAL_INT;
+		}
+
+		reinit_completion(&sensor->raw_comp);
+		WRITE_ONCE(sensor->raw_pending, true);
+		need_start = !iio_buffer_enabled(iio_dev);
+		if (need_start) {
+			ret = qcom_smgr_request_buffering(smgr, sensor, true);
+			if (ret) {
+				WRITE_ONCE(sensor->raw_pending, false);
+				mutex_unlock(&sensor->raw_lock);
+				return ret;
+			}
+		}
+
+		if (!wait_for_completion_timeout(&sensor->raw_comp,
+						 msecs_to_jiffies(500)))
+			ret = -ETIMEDOUT;
+
+		WRITE_ONCE(sensor->raw_pending, false);
+		if (need_start && !iio_buffer_enabled(iio_dev))
+			qcom_smgr_request_buffering(smgr, sensor, false);
+
+		if (!ret)
+			*val = (s32)sensor->last_values[chan->scan_index];
+		mutex_unlock(&sensor->raw_lock);
+		return ret ? ret : IIO_VAL_INT;
+	}
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		*val = priv->sensor->data_types[0].cur_sample_rate;
 		return IIO_VAL_INT;
@@ -563,6 +620,8 @@ static int qcom_smgr_probe(struct qrtr_device *qdev)
 				smgr->sensors[i].data_types[j].name);
 		}
 
+		mutex_init(&smgr->sensors[i].raw_lock);
+		init_completion(&smgr->sensors[i].raw_comp);
 		qcom_smgr_register_sensor(smgr, &smgr->sensors[i]);
 	}
 
