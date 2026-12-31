@@ -370,11 +370,30 @@ static const struct qmi_msg_handler qcom_smgr_msg_handlers[] = {
 	{}
 };
 
+static void qcom_smgr_raw_idle_work(struct work_struct *work)
+{
+	struct qcom_smgr_sensor *sensor =
+		container_of(to_delayed_work(work), struct qcom_smgr_sensor,
+			     raw_idle_work);
+
+	mutex_lock(&sensor->raw_lock);
+	if (sensor->raw_streaming &&
+	    (!sensor->iio_dev || !iio_buffer_enabled(sensor->iio_dev))) {
+		qcom_smgr_request_buffering(sensor->smgr, sensor, false);
+		sensor->raw_streaming = false;
+	}
+	mutex_unlock(&sensor->raw_lock);
+}
+
 static int qcom_smgr_sensor_postenable(struct iio_dev *iio_dev)
 {
 	struct qcom_smgr *smgr = dev_get_drvdata(iio_dev->dev.parent->parent);
 	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
 	struct qcom_smgr_sensor *sensor = priv->sensor;
+
+	mutex_lock(&sensor->raw_lock);
+	sensor->raw_streaming = false;
+	mutex_unlock(&sensor->raw_lock);
 
 	return qcom_smgr_request_buffering(smgr, sensor, true);
 }
@@ -412,6 +431,46 @@ static int qcom_smgr_iio_read_raw(struct iio_dev *iio_dev,
 			return -EINVAL;
 
 		mutex_lock(&sensor->raw_lock);
+		if (sensor->type == SNS_SMGR_SENSOR_TYPE_PROX_LIGHT) {
+			if (sensor->raw_streaming ||
+			    iio_buffer_enabled(iio_dev)) {
+				if (sensor->raw_streaming)
+					mod_delayed_work(system_dfl_wq,
+							 &sensor->raw_idle_work,
+							 2 * HZ);
+				*val = (s32)sensor->last_values[chan->scan_index];
+				mutex_unlock(&sensor->raw_lock);
+				return IIO_VAL_INT;
+			}
+
+			reinit_completion(&sensor->raw_comp);
+			WRITE_ONCE(sensor->raw_pending, true);
+			ret = qcom_smgr_request_buffering(smgr, sensor, true);
+			if (ret) {
+				WRITE_ONCE(sensor->raw_pending, false);
+				mutex_unlock(&sensor->raw_lock);
+				return ret;
+			}
+			sensor->raw_streaming = true;
+
+			if (!wait_for_completion_timeout(&sensor->raw_comp,
+							 msecs_to_jiffies(500)))
+				ret = -ETIMEDOUT;
+
+			WRITE_ONCE(sensor->raw_pending, false);
+			if (!ret) {
+				mod_delayed_work(system_dfl_wq,
+						 &sensor->raw_idle_work,
+						 2 * HZ);
+				*val = (s32)sensor->last_values[chan->scan_index];
+			} else if (!iio_buffer_enabled(iio_dev)) {
+				qcom_smgr_request_buffering(smgr, sensor, false);
+				sensor->raw_streaming = false;
+			}
+			mutex_unlock(&sensor->raw_lock);
+			return ret ? ret : IIO_VAL_INT;
+		}
+
 		if (sensor->last_sample_jiffies &&
 		    time_before(jiffies,
 				sensor->last_sample_jiffies + msecs_to_jiffies(100))) {
@@ -620,8 +679,11 @@ static int qcom_smgr_probe(struct qrtr_device *qdev)
 				smgr->sensors[i].data_types[j].name);
 		}
 
+		smgr->sensors[i].smgr = smgr;
 		mutex_init(&smgr->sensors[i].raw_lock);
 		init_completion(&smgr->sensors[i].raw_comp);
+		INIT_DELAYED_WORK(&smgr->sensors[i].raw_idle_work,
+				  qcom_smgr_raw_idle_work);
 		qcom_smgr_register_sensor(smgr, &smgr->sensors[i]);
 	}
 
@@ -631,6 +693,10 @@ static int qcom_smgr_probe(struct qrtr_device *qdev)
 static void qcom_smgr_remove(struct qrtr_device *qdev)
 {
 	struct qcom_smgr *smgr = dev_get_drvdata(&qdev->dev);
+	int i;
+
+	for (i = 0; i < smgr->sensor_count; i++)
+		cancel_delayed_work_sync(&smgr->sensors[i].raw_idle_work);
 
 	qmi_handle_release(&smgr->sns_smgr_hdl);
 }

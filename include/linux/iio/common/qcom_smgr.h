@@ -8,6 +8,9 @@
 #include <linux/mutex.h>
 #include <linux/iio/types.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
+
+struct qcom_smgr;
 
 enum qcom_smgr_sensor_type {
 	SNS_SMGR_SENSOR_TYPE_UNKNOWN,
@@ -54,11 +57,14 @@ struct qcom_smgr_sensor {
 
 	struct iio_dev *iio_dev;
 
-	struct mutex raw_lock;
+	struct qcom_smgr *smgr;
+	struct mutex raw_lock; /* protects raw read state */
 	struct completion raw_comp;
+	struct delayed_work raw_idle_work;
 	u32 last_values[3];
 	unsigned long last_sample_jiffies;
 	bool raw_pending;
+	bool raw_streaming;
 };
 
 struct qcom_smgr_iio_priv {
